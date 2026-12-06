@@ -1,55 +1,71 @@
-# goodix-milan-driver
+# goodix-milan-driver (ASUS UX370UAR / Chip ID `0x2208xx`)
 
 *[English](README.md)*
 
-Driver Linux per il lettore di impronte SPI **Goodix GXFP3200** (famiglia Goodix "Milan F",
-ID chip `0x2202xx`) montato sui portatili **ASUSPRO P5440FA / ExpertBook P5440**, che finora
-funzionava solo su Windows.
+Fork di [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver)
+che aggiunge il supporto al sensore di impronte SPI **Goodix GXFP3200** con **ID chip `0x2208xx`**
+(testato su `0x002208a4`, **176 × 54 pixel**, Goodix Milan Type 2) montato su
+**ASUS ZenBook Flip S UX370UAR**, che finora funzionava solo su Windows.
+
+> **Cerchi il supporto per Chip ID `0x2202xx` (108 × 88, es. ASUSPRO P5440FA)?** Usa il
+> repository originale: [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver).
 
 È un driver per [libfprint](https://fprint.freedesktop.org/), caricato come modulo TOD dalla
-libfprint di Ubuntu: tutto il resto funziona senza modifiche, cioè `fprintd`, le Impostazioni
-di GNOME (Accesso con impronta digitale), la schermata di blocco, GDM e `sudo` tramite
-`pam_fprintd`.
+libfprint di Ubuntu / Linux Mint: tutto lo stack standard funziona senza modifiche (`fprintd`,
+login `lightdm` / GDM, blocco schermo `cinnamon-screensaver` / GNOME, Polkit e `sudo` tramite
+`pam_fprintd`).
 
-> **Stato: sperimentale.** Usato ogni giorno sul portatile dell'autore. Provato su
-> Ubuntu 26.04 con libfprint 1.95.1+tod1. Le segnalazioni da altri computer sono benvenute.
+> **Stato: sperimentale.** Provato e funzionante su **ASUS ZenBook Flip S UX370UAR** con
+> **Linux Mint 22.3 (base Ubuntu 24.04)**, kernel `7.0.0-44-generic` (HWE) e `libfprint-2-tod1`.
+> Segnalazioni da altri portatili UX370 / `0x2208xx` sono benvenute.
 
 ## Hardware supportato
 
 Per sapere se il tuo portatile ha questo sensore:
 
-```
+```bash
 ls /sys/bus/spi/devices/ | grep GXFP3200
 ```
 
-Se compare `spi-GXFP3200:00`, il driver dovrebbe funzionare. All'avvio il driver controlla
-l'ID del chip e accetta solo `0x2202xx` (sensore da 108 x 88 pixel). Gli altri chip Milan
-sono descritti in [docs/PROTOCOL.md](docs/PROTOCOL.md) ma non sono stati provati.
+Questo fork è dedicato al **Chip ID `0x2208xx` (`176 × 54`)** e risolve le particolarità
+hardware dell'ASUS UX370UAR:
 
-## Installazione (Ubuntu / Debian)
+- **Regola udev con wildcard**: intercetta `acpi:GXFP3200:*` (l'UX370UAR espone `acpi:GXFP3200:GXFP3200:`).
+- **Reset hardware via GPIO**: il BIOS dell'UX370UAR avvia il sensore tenuto in reset sul pin
+  `GPP_F10` (linea `130` su `INT344B:00`); il driver esegue l'impulso di reset all'apertura e
+  installa un drop-in systemd (`/etc/systemd/system/fprintd.service.d/10-goodixmilan-gpio.conf`)
+  che concede a `fprintd` l'accesso a `char-gpiochip`.
+- **Protocollo Milan Type 2 (`0x2208`)**: sequenza di abilitazione post-reset, lettura della
+  calibrazione OTP di fabbrica a 32 byte (`0x005C`), tabelle registri `0x2208` e decodifica
+  `176 × 102` (82 byte attivi/riga, 54 px/riga) + trasposizione a `176 × 54` con verifica
+  CRC-32/MPEG-2.
 
-```
-git clone https://github.com/enBeg-Code/goodix-milan-driver.git
+## Installazione (Ubuntu / Linux Mint / Debian con libfprint TOD)
+
+```bash
+git clone https://github.com/filippobrundia/goodix-milan-driver.git
 cd goodix-milan-driver
-sudo ./install.sh                # oppure: sudo ./install.sh --pam-retries
+sudo ./install.sh --pam-retries
 ```
 
-Lo script installa le dipendenze (`libfprint-2-tod-dev`, `fprintd`, `libpam-fprintd`),
-compila e installa il modulo nella cartella TOD di libfprint, aggiunge una regola udev che
-collega `spidev` al sensore a ogni avvio, riavvia `fprintd` e attiva l'impronta in PAM.
+Lo script installa le dipendenze (`build-essential`, `pkg-config`, `libfprint-2-tod-dev`,
+`fprintd`, `libpam-fprintd`), compila e installa il modulo TOD, installa la regola udev
+`spidev` e il drop-in systemd per il GPIO, riavvia `fprintd` e attiva l'autenticazione con
+impronta in PAM (con 3 tentativi prima del fallback alla password usando `--pam-retries`).
 
-Ubuntu concede un solo tentativo con l'impronta prima di chiedere la password. Con
-`--pam-retries` lo script installa un profilo PAM che ne concede 3; è consigliato, perché un
-sensore così piccolo rifiuta circa un appoggio su dieci.
+Poi registra una o più dita (usare `sudo` evita conflitti Polkit mentre PAM con impronta è attivo):
 
-Poi registra un dito:
-
-```
-fprintd-enroll -f right-index-finger      # 12 appoggi, spostando un po' il dito ogni volta
+```bash
+sudo fprintd-enroll -f right-index-finger "$USER"   # 12 appoggi, spostando leggermente il dito
+sudo fprintd-enroll -f left-index-finger "$USER"    # secondo dito opzionale
 fprintd-verify
 ```
 
-oppure usa *Impostazioni → Utenti → Accesso con impronta digitale*.
+Per cancellare tutte le impronte e ricominciare da capo:
+
+```bash
+sudo fprintd-delete "$USER"
+```
 
 Le distribuzioni la cui libfprint non supporta i moduli TOD (per esempio Fedora e Arch)
 richiedono di compilare il driver dentro libfprint: per ora non è disponibile.
@@ -68,8 +84,9 @@ Le impronte registrate restano in `/var/lib/fprint` finché non le cancelli con
 - **Protocollo**: semplici letture e scritture di registri via SPI; un'immagine si acquisisce
   con una breve sequenza di comandi e si legge da una coda a blocchi di 4 KiB, quindi basta
   il buffer predefinito di `spidev`. Descrizione completa in [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- **Immagini**: 108 x 88 pixel a 12 bit; il dito si ottiene come differenza tra un frame e
-  un'immagine di riferimento del sensore vuoto, aggiornata ogni volta che il sensore è libero.
+- **Immagini**: 176 × 54 pixel (su `0x2208xx`) a 12 bit; il dito si ottiene come differenza tra
+  un frame e un'immagine di riferimento del sensore vuoto, aggiornata ogni volta che il sensore
+  è libero.
 - **Riconoscimento**: il sensore è troppo piccolo per il riconoscimento a minuzie di libfprint
   (NBIS trova 1-2 minuzie per immagine), quindi il driver ne ha uno proprio
   (`src/gm-match.c`, in C puro): punti caratteristici di tipo ORB con verifica geometrica
@@ -131,14 +148,12 @@ sforzi è benvenuto.
 
 ## Riconoscimenti
 
-Sviluppato da **enBeg**, che ha guidato il progetto, messo a disposizione l'hardware e
-provato ogni passaggio sul portatile reale.
-
-Il reverse engineering, l'analisi del protocollo e la maggior parte del codice sono stati
-realizzati con l'aiuto di **[Claude](https://www.anthropic.com/claude)**, un assistente di
-intelligenza artificiale sviluppato da Anthropic, lavorando in modo interattivo con enBeg.
-Lo dichiariamo apertamente perché chi usa o esamina il progetto sappia come è stato fatto;
-come per qualsiasi codice, rivedilo prima di fidarti.
+- **Driver originale e matcher**: sviluppati da **enBeg** ([enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver))
+  con l'aiuto di **[Claude](https://www.anthropic.com/claude)** (Anthropic).
+- **Porting ASUS UX370UAR / Chip ID `0x2208xx` (`176 × 54`)**: test hardware di **Filippo**
+  (`filippobrundia`), con analisi ACPI/protocollo e adattamento del driver assistiti da
+  **Antigravity** (Google DeepMind). Lo dichiariamo apertamente perché chi usa o esamina il
+  progetto sappia come è stato realizzato; come per qualsiasi driver, rivedilo prima di fidarti.
 
 ## Sostieni il progetto
 

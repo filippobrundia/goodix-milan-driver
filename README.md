@@ -1,55 +1,73 @@
-# goodix-milan-driver
+# goodix-milan-driver (ASUS UX370UAR / Chip ID `0x2208xx`)
 
 *[Italiano](README.it.md)*
 
-Linux driver for the **Goodix GXFP3200** SPI fingerprint sensor (Goodix "Milan F" family,
-chip ID `0x2202xx`) found in the **ASUSPRO P5440FA / ExpertBook P5440** laptops, which so
-far only worked on Windows.
+Fork of [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver)
+adding support for the **Goodix GXFP3200** SPI fingerprint sensor with **Chip ID `0x2208xx`**
+(tested with `0x002208a4`, **176 × 54 pixels**, Goodix Milan Type 2) found in the
+**ASUS ZenBook Flip S UX370UAR**, which previously only worked on Windows.
+
+> **Looking for Chip ID `0x2202xx` (108 × 88, e.g. ASUSPRO P5440FA)?** Use the upstream
+> repository: [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver).
 
 It is a [libfprint](https://fprint.freedesktop.org/) driver, loaded as a TOD module by the
-libfprint shipped with Ubuntu, so the standard stack works unchanged: `fprintd`, GNOME
-Settings (Fingerprint Login), the lock screen, GDM and `sudo` through `pam_fprintd`.
+libfprint shipped with Ubuntu / Linux Mint, so the standard stack works unchanged: `fprintd`,
+login screen (`lightdm` / GDM), lock screen (`cinnamon-screensaver` / GNOME), Polkit and
+`sudo` through `pam_fprintd`.
 
-> **Status: experimental.** Works daily on the author's laptop. Tested on Ubuntu 26.04 with
-> libfprint 1.95.1+tod1. Feedback from other machines is very welcome.
+> **Status: experimental.** Tested and working on **ASUS ZenBook Flip S UX370UAR** running
+> **Linux Mint 22.3 (Ubuntu 24.04 base)** with kernel `7.0.0-44-generic` (HWE) and
+> `libfprint-2-tod1`. Feedback from other UX370 / `0x2208xx` laptops is very welcome.
 
 ## Supported hardware
 
 Check whether your laptop has the sensor:
 
-```
+```bash
 ls /sys/bus/spi/devices/ | grep GXFP3200
 ```
 
-If `spi-GXFP3200:00` is listed, the driver should work. The driver checks the chip ID at
-startup and only accepts `0x2202xx` (108 x 88 pixel sensor). Other Goodix Milan chips are
-documented in [docs/PROTOCOL.md](docs/PROTOCOL.md) but untested.
+This fork targets **Chip ID `0x2208xx` (`176 × 54`)** and handles the UX370UAR-specific
+requirements:
 
-## Install (Ubuntu / Debian)
+- **ACPI modalias wildcard**: matches `acpi:GXFP3200:*` (UX370UAR exposes `acpi:GXFP3200:GXFP3200:`).
+- **Hardware GPIO reset**: UX370UAR BIOS boots with the sensor reset pin (`GPP_F10`, line `130`
+  on `INT344B:00`) held LOW; the driver pulses it at open time and installs a systemd drop-in
+  (`/etc/systemd/system/fprintd.service.d/10-goodixmilan-gpio.conf`) granting `fprintd` access
+  to `char-gpiochip`.
+- **Milan Type 2 (`0x2208`) init & capture protocol**: post-reset enable sequence, 32-byte
+  factory OTP calibration read (`0x005C`), `0x2208` init/capture register tables, and
+  `176 × 102` (82 active bytes/row, 54 px/row) unpack + transpose to `176 × 54` with
+  CRC-32/MPEG-2 verification.
 
-```
-git clone https://github.com/enBeg-Code/goodix-milan-driver.git
+## Install (Ubuntu / Linux Mint / Debian with TOD libfprint)
+
+```bash
+git clone https://github.com/filippobrundia/goodix-milan-driver.git
 cd goodix-milan-driver
-sudo ./install.sh                # or: sudo ./install.sh --pam-retries
+sudo ./install.sh --pam-retries
 ```
 
-The script installs the build dependencies (`libfprint-2-tod-dev`, `fprintd`,
-`libpam-fprintd`), builds and installs the module in the libfprint TOD directory, adds a udev
-rule that binds `spidev` to the sensor at boot, restarts `fprintd` and enables fingerprint
-authentication in PAM.
+The script installs the build dependencies (`build-essential`, `pkg-config`,
+`libfprint-2-tod-dev`, `fprintd`, `libpam-fprintd`), builds and installs the TOD module,
+installs the `spidev` udev rule and the `fprintd` GPIO systemd drop-in, restarts `fprintd`,
+and enables fingerprint authentication in PAM (with 3 attempts before password fallback when
+using `--pam-retries`).
 
-Ubuntu allows one fingerprint attempt before falling back to the password. With
-`--pam-retries` the script installs a PAM profile that allows 3 attempts (recommended: a
-small sensor rejects roughly one touch in ten).
+Then enroll one or more fingers (running with `sudo` avoids Polkit claim conflicts while PAM
+fingerprint auth is active):
 
-Then enroll a finger:
-
-```
-fprintd-enroll -f right-index-finger      # 12 touches, move the finger slightly each time
+```bash
+sudo fprintd-enroll -f right-index-finger "$USER"   # 12 touches, shift finger slightly each time
+sudo fprintd-enroll -f left-index-finger "$USER"    # optional second finger
 fprintd-verify
 ```
 
-or use *Settings → Users → Fingerprint Login*.
+To reset all enrolled fingers and start fresh:
+
+```bash
+sudo fprintd-delete "$USER"
+```
 
 Distributions whose libfprint has no TOD support (e.g. Fedora, Arch) need the driver built
 into libfprint itself; this is not packaged yet.
@@ -67,8 +85,8 @@ Enrolled prints stay in `/var/lib/fprint` until removed with `fprintd-delete <us
 - **Protocol**: plain register reads/writes over SPI; an image is captured with a short
   command sequence and read from a FIFO in 4 KiB chunks (so the default `spidev` buffer
   size is enough). Full description in [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- **Images**: 108 x 88 pixels, 12 bit; the finger is the difference between a frame and an
-  empty-sensor background, refreshed whenever the sensor is free.
+- **Images**: 176 × 54 pixels (on `0x2208xx`), 12 bit; the finger is the difference between a
+  frame and an empty-sensor background, refreshed whenever the sensor is free.
 - **Matching**: the sensor is too small for libfprint's minutiae matcher (NBIS finds 1-2
   minutiae per image), so the driver has its own matcher (`src/gm-match.c`, plain C):
   ORB-like keypoints with RANSAC geometric verification. A template is 12 images; a
@@ -128,13 +146,12 @@ buffer is enough. Pick the one that fits your system; joining efforts is welcome
 
 ## Credits
 
-Developed by **enBeg**, who drove the project, provided the hardware and tested every step
-on the real laptop.
-
-The reverse engineering, the protocol analysis and most of the code were done with the help
-of **[Claude](https://www.anthropic.com/claude)**, an AI assistant made by Anthropic, working
-interactively with enBeg. This is stated openly so that users and reviewers know how the
-project was made; as with any code, please review it before trusting it.
+- **Original driver & matcher**: developed by **enBeg** ([enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver))
+  with the assistance of **[Claude](https://www.anthropic.com/claude)** (Anthropic).
+- **ASUS UX370UAR / Chip ID `0x2208xx` (`176 × 54`) port**: hardware testing by **Filippo**
+  (`filippobrundia`), with ACPI/protocol reverse-engineering and driver adaptation assisted by
+  **Antigravity** (Google DeepMind). This is stated openly so that users and reviewers know
+  how the code was produced; as with any driver, please review it before trusting it.
 
 ## Support
 

@@ -31,33 +31,50 @@
 #include "gm-match.h"
 
 #include <errno.h>
+#include <linux/gpio.h>
 #include <linux/spi/spidev.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
 #include <math.h>
 #include <unistd.h>
 
-#define GM_W               108
-#define GM_H               88
+#define GM_W               176
+#define GM_H               54
 #define GM_PREP_W          (GM_W - 4)
 #define GM_PREP_H          (GM_H - 4)
 #define GM_PREP_SIZE       (GM_PREP_W * GM_PREP_H)
-#define GM_RAWLEN          0x37B4
+#define GM_RAWLEN          0x4624         /* 176 * 102 + 4 CRC = 17956 */
 #define GM_FIFO_CHUNK      4092           /* fits spidev default bufsiz */
-#define GM_CHIP_ID         0x2202
+#define GM_CHIP_ID         0x2208
+
+#define GM_GPIO_LABEL      "INT344B"
+#define GM_GPIO_RESET_LINE 130            /* GPP_F10 from UX370UAR ACPI _CRS */
 
 #define GM_REG_IRQ_CLEAR   0x0124
 #define GM_REG_IRQ_STATUS  0x0126
 #define GM_IRQ_IMAGE       0x0008
 
-#define GM_RIDGE_PRESENT   40.0f
-#define GM_RIDGE_ABSENT    35.0f
-#define GM_QUALITY_MIN     300.0f
+#define GM_DIFF_ABSENT     30.0f
+#define GM_DIFF_PRESENT    70.0f
+#define GM_QUALITY_MIN     80.0f
 #define GM_MATCH_THRESHOLD 12
 #define GM_ENROLL_STAGES   12
 
-static const guint16 gm_mode_capture[][2] = {
-  { 0x005C, 0x0080 }, { 0x0120, 0x0408 }, { 0x0052, 0x0008 }, { 0x0050, 0x0501 },
+static const guint16 gm_mode2_init[][2] = {
+  { 0x00BA, 0x8001 }, { 0x00CA, 0x0000 },
+  { 0x0084, 0xC6C8 }, { 0x0086, 0xC6CE }, { 0x0088, 0xC7BF }, { 0x008A, 0xCFC3 },
+  { 0x008C, 0xC8C8 }, { 0x008E, 0xC9C9 }, { 0x0090, 0xBFBF }, { 0x0092, 0xC2C2 },
+  { 0x0094, 0xC000 }, { 0x0096, 0xC200 }, { 0x0098, 0x0000 }, { 0x009A, 0x0000 },
+  { 0x00D2, 0x0000 }, { 0x00D4, 0x0000 }, { 0x00D6, 0x0000 }, { 0x00D8, 0x0000 },
+  { 0x0050, 0x0501 }, { 0x00D0, 0x0000 }, { 0x0070, 0x0000 },
+  { 0x0072, 0x0000 }, { 0x0074, 0x0000 },
+  { 0x0026, 0x1200 }, { 0x0012, 0x0403 }, { 0x0020, 0x4010 },
+};
+
+static const guint16 gm_mode5_capture[][2] = {
+  { 0x012A, 0x0008 }, { 0x0052, 0x0008 }, { 0x0054, 0x0100 },
+  { 0x0066, 0x0200 }, { 0x007C, 0x4401 }, { 0x0228, 0x0000 },
+  { 0x0070, 0x0000 }, { 0x0072, 0x0000 }, { 0x0074, 0x0000 },
 };
 
 struct _FpiDeviceGoodixMilan
@@ -65,6 +82,7 @@ struct _FpiDeviceGoodixMilan
   FpDevice   parent;
 
   int        fd;
+  guint16    reg5c;
   float     *bg;                /* empty sensor frame, GM_W x GM_H */
   GPtrArray *enroll_imgs;       /* GBytes, prepared GM_PREP_W x GM_PREP_H */
 };
@@ -174,19 +192,21 @@ gm_capture_frame_once (FpiDeviceGoodixMilan *self, GError **error)
 
   if (!gm_cmd (self, 0xC0, error))
     return NULL;
-  g_usleep (1000);
+  g_usleep (2000);
   if (!gm_read16 (self, GM_REG_IRQ_STATUS, &st, error))
     return NULL;
   if (st && !gm_write16 (self, GM_REG_IRQ_CLEAR, st, error))
     return NULL;
   if (!gm_write16 (self, GM_REG_IRQ_CLEAR, 0x00FF, error))
     return NULL;
-  for (guint i = 0; i < G_N_ELEMENTS (gm_mode_capture); i++)
-    if (!gm_write16 (self, gm_mode_capture[i][0], gm_mode_capture[i][1], error))
+  if (!gm_write16 (self, 0x005C, self->reg5c ? self->reg5c : 0x0080, error))
+    return NULL;
+  for (guint i = 0; i < G_N_ELEMENTS (gm_mode5_capture); i++)
+    if (!gm_write16 (self, gm_mode5_capture[i][0], gm_mode5_capture[i][1], error))
       return NULL;
   if (!gm_cmd (self, 0xC2, error))
     return NULL;
-  g_usleep (1000);
+  g_usleep (2000);
   if (!gm_write16 (self, 0x0054, 0x0110, error))
     return NULL;
 
@@ -235,15 +255,31 @@ gm_capture_frame_once (FpiDeviceGoodixMilan *self, GError **error)
       return NULL;
     }
 
-  /* 12 bit unpacking: 6 bytes -> 4 pixels */
+  /* 12-bit Milan Type 2 (0x2208) unpacking:
+   * 176 raw rows x 102 bytes -> first 82 bytes -> 54 pixels/row (13x6B + 4B),
+   * transposed into GM_W (176) x GM_H (54). */
   frame = g_new (float, GM_W * GM_H);
-  for (int i = 0, p = 0; p < GM_W * GM_H; i += 6, p += 4)
+  for (int r = 0; r < GM_W; r++)
     {
-      const guint8 *b = raw + i;
-      frame[p + 0] = b[1] + ((b[0] & 0x0F) << 8);
-      frame[p + 1] = (b[3] << 4) + (b[0] >> 4);
-      frame[p + 2] = b[2] + ((b[5] & 0x0F) << 8);
-      frame[p + 3] = (b[4] << 4) + (b[5] >> 4);
+      const guint8 *rb = raw + r * 102;
+      int off = 0;
+      for (int p = 0; p < GM_H; p += 4)
+        {
+          if (p == GM_H - 2)
+            {
+              frame[(p + 0) * GM_W + r] = rb[off + 1] + ((rb[off + 0] & 0x0F) << 8);
+              frame[(p + 1) * GM_W + r] = (rb[off + 3] << 4) + (rb[off + 0] >> 4);
+              off += 4;
+            }
+          else
+            {
+              frame[(p + 0) * GM_W + r] = rb[off + 1] + ((rb[off + 0] & 0x0F) << 8);
+              frame[(p + 1) * GM_W + r] = (rb[off + 3] << 4) + (rb[off + 0] >> 4);
+              frame[(p + 2) * GM_W + r] = rb[off + 2] + ((rb[off + 5] & 0x0F) << 8);
+              frame[(p + 3) * GM_W + r] = (rb[off + 4] << 4) + (rb[off + 5] >> 4);
+              off += 6;
+            }
+        }
     }
   return frame;
 }
@@ -327,13 +363,24 @@ scan_thread (GTask *task, gpointer source, gpointer task_data, GCancellable *can
   while (!g_cancellable_set_error_if_cancelled (cancellable, &error))
     {
       g_autofree float *f = gm_capture_frame (self, &error);
-      float r;
+      float q;
 
       if (!f)
         break;
-      r = gm_ridge_energy (f, GM_W, GM_H);
 
-      if (r < GM_RIDGE_ABSENT)
+      if (!self->bg)
+        {
+          if (prev_empty && diff_quality (prev_empty, f) < 25.0f)
+            update_background (self, prev_empty, f);
+          g_free (prev_empty);
+          prev_empty = g_steal_pointer (&f);
+          g_usleep (30000);
+          continue;
+        }
+
+      q = diff_quality (self->bg, f);
+
+      if (q < GM_DIFF_ABSENT)
         {
           hits = 0;
           if (prev_empty)
@@ -350,26 +397,26 @@ scan_thread (GTask *task, gpointer source, gpointer task_data, GCancellable *can
         }
       calm = 0;
 
-      if (job->mode == SCAN_WAIT_FINGER && r > GM_RIDGE_PRESENT && self->bg && ++hits >= 2)
+      if (job->mode == SCAN_WAIT_FINGER && q > GM_DIFF_PRESENT && ++hits >= 2)
         {
           g_autofree float *best = NULL;
           g_autofree float *diff = g_new (float, GM_W * GM_H);
           float best_q = -1;
 
-          g_usleep (250000);      /* let the finger settle */
+          g_usleep (200000);      /* let the finger settle */
           for (int k = 0; k < 2; k++)
             {
               g_autofree float *c = gm_capture_frame (self, &error);
-              float q;
+              float cq;
               if (!c)
                 {
                   g_task_return_error (task, error);
                   return;
                 }
-              q = diff_quality (self->bg, c);
-              if (q > best_q)
+              cq = diff_quality (self->bg, c);
+              if (cq > best_q)
                 {
-                  best_q = q;
+                  best_q = cq;
                   g_free (best);
                   best = g_steal_pointer (&c);
                 }
@@ -379,7 +426,7 @@ scan_thread (GTask *task, gpointer source, gpointer task_data, GCancellable *can
           job->quality = best_q;
           job->prepared = g_malloc (GM_PREP_SIZE);
           gm_prepare (diff, GM_W, GM_H, job->prepared);
-          fp_dbg ("Finger captured, quality %.0f", best_q);
+          fp_info ("Finger captured, quality %.1f", best_q);
           g_task_return_boolean (task, TRUE);
           return;
         }
@@ -786,6 +833,61 @@ gm_verify_identify (FpDevice *dev)
 
 /* ======================================================================== open / close */
 
+static gboolean
+gm_gpio_reset (void)
+{
+  int chip = -1;
+
+  for (int n = 0; n < 8; n++)
+    {
+      struct gpiochip_info info = { 0 };
+      g_autofree gchar *p = g_strdup_printf ("/dev/gpiochip%d", n);
+      int fd = open (p, O_RDWR | O_CLOEXEC);
+      if (fd < 0)
+        continue;
+      if (ioctl (fd, GPIO_GET_CHIPINFO_IOCTL, &info) == 0 &&
+          g_str_has_prefix (info.label, GM_GPIO_LABEL) &&
+          info.lines > GM_GPIO_RESET_LINE)
+        {
+          chip = fd;
+          break;
+        }
+      close (fd);
+    }
+  if (chip < 0)
+    chip = open ("/dev/gpiochip0", O_RDWR | O_CLOEXEC);
+  if (chip < 0)
+    {
+      fp_warn ("Cannot open /dev/gpiochip* for reset: %s", g_strerror (errno));
+      return FALSE;
+    }
+
+  struct gpio_v2_line_request req = { 0 };
+  struct gpio_v2_line_values val = { 0 };
+  req.num_lines = 1;
+  req.offsets[0] = GM_GPIO_RESET_LINE;
+  req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
+  g_strlcpy (req.consumer, "goodixmilan", sizeof (req.consumer));
+  if (ioctl (chip, GPIO_V2_GET_LINE_IOCTL, &req) < 0 || req.fd < 0)
+    {
+      fp_warn ("Cannot claim reset GPIO line %d: %s", GM_GPIO_RESET_LINE, g_strerror (errno));
+      close (chip);
+      return FALSE;
+    }
+
+  val.mask = 1;
+  val.bits = 0;
+  ioctl (req.fd, GPIO_V2_LINE_SET_VALUES_IOCTL, &val);
+  g_usleep (15000);
+  val.bits = 1;
+  ioctl (req.fd, GPIO_V2_LINE_SET_VALUES_IOCTL, &val);
+  g_usleep (120000);
+
+  close (req.fd);
+  close (chip);
+  return TRUE;
+}
+
 static void
 gm_open (FpDevice *dev)
 {
@@ -793,6 +895,9 @@ gm_open (FpDevice *dev)
   const char *path = fpi_device_get_udev_data (dev, FPI_DEVICE_UDEV_SUBTYPE_SPIDEV);
   GError *error = NULL;
   guint32 id = 0;
+  guint8 otp[32] = { 0 };
+
+  gm_gpio_reset ();
 
   self->fd = open (path, O_RDWR | O_CLOEXEC);
   if (self->fd < 0)
@@ -803,14 +908,55 @@ gm_open (FpDevice *dev)
     }
   if (!gm_read_chip_id (self, &id, &error))
     goto fail;
-  fp_dbg ("Chip ID 0x%08x", id);
+  fp_info ("Goodix Milan Chip ID 0x%08x", id);
   if (id >> 8 != GM_CHIP_ID)
     {
       error = fpi_device_error_new_msg (FP_DEVICE_ERROR_NOT_SUPPORTED, "Unknown chip ID 0x%08x", id);
       goto fail;
     }
-  if (!gm_cmd (self, 0xC0, &error))
+
+  /* Enable sequence after hardware reset */
+  if (!gm_write16 (self, 0x0124, 0x0D00, &error) ||
+      !gm_write16 (self, 0x0204, 0x0000, &error) ||
+      !gm_cmd (self, 0xC0, &error))
     goto fail;
+  g_usleep (15000);
+
+  /* Read 32-byte factory calibration OTP for 0x005C */
+  self->reg5c = 0x0080;
+  gboolean otp_ok = TRUE;
+  for (guint i = 0; i < 32 && otp_ok; i++)
+    {
+      guint16 v = 0;
+      otp_ok = gm_write16 (self, 0x0102, 0x0020, &error) &&
+               gm_write16 (self, 0x0104, i >> 2, &error) &&
+               gm_write16 (self, 0x0102, 0x0021, &error) &&
+               gm_write16 (self, 0x0102, 0x0020, &error) &&
+               gm_write16 (self, 0x0104, (i & 3) << 8, &error) &&
+               gm_write16 (self, 0x0102, 0x0022, &error) &&
+               gm_write16 (self, 0x0102, 0x0020, &error) &&
+               gm_read16 (self, 0x0106, &v, &error);
+      otp[i] = v & 0xFF;
+    }
+  if (!otp_ok)
+    goto fail;
+  if (otp[0x16] != 0 && (guint8) (otp[0x16] + otp[0x17]) == 0xFF)
+    self->reg5c = ((otp[0x16] >> 4) + 1) * 0x10;
+  fp_info ("Goodix Milan OTP 0x005C = 0x%04x", self->reg5c);
+
+  /* Write Milan Type 2 (0x2208) initialization registers */
+  for (guint i = 0; i < G_N_ELEMENTS (gm_mode2_init); i++)
+    if (!gm_write16 (self, gm_mode2_init[i][0], gm_mode2_init[i][1], &error))
+      goto fail;
+
+  /* Warm up sensor with 2 discarded frames and capture initial background */
+  for (int k = 0; k < 2; k++)
+    {
+      g_autofree float *warm = gm_capture_frame (self, &error);
+      if (!warm)
+        goto fail;
+    }
+
   fpi_device_open_complete (dev, NULL);
   return;
 
