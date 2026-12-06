@@ -5,7 +5,7 @@
 Fork of [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver)
 adding support for the **Goodix GXFP3200** SPI fingerprint sensor with **Chip ID `0x2208xx`**
 (tested with `0x002208a4`, **176 × 54 pixels**, Goodix Milan Type 2) found in the
-**ASUS ZenBook Flip S UX370UAR**, which previously only worked on Windows.
+**ASUS ZenBook Flip S UX370UAR / Q325UAR** (UX370 series), which previously only worked on Windows.
 
 > **Looking for Chip ID `0x2202xx` (108 × 88, e.g. ASUSPRO P5440FA)?** Use the upstream
 > repository: [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver).
@@ -153,7 +153,14 @@ buffer is enough. Pick the one that fits your system; joining efforts is welcome
   **Antigravity** (Google DeepMind). This is stated openly so that users and reviewers know
   how the code was produced; as with any driver, please review it before trusting it.
 
-## Support
+## Did it work on your laptop?
+
+If this driver brought your fingerprint sensor back to life on Linux:
+
+- Leave a **⭐ Star** on this repository so other ASUS ZenBook / Goodix `GXFP3200` users can find it more easily.
+- Drop a quick comment in [Issues](https://github.com/filippobrundia/goodix-milan-driver/issues) or [Discussions](https://github.com/filippobrundia/goodix-milan-driver/discussions) with your laptop model, chip ID, and Linux distro — knowing it helped someone else is always great to hear!
+
+## Support the upstream project
 
 If this driver is useful to you, you can support the project with a donation:
 

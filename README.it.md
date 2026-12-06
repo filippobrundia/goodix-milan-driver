@@ -5,7 +5,7 @@
 Fork di [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver)
 che aggiunge il supporto al sensore di impronte SPI **Goodix GXFP3200** con **ID chip `0x2208xx`**
 (testato su `0x002208a4`, **176 × 54 pixel**, Goodix Milan Type 2) montato su
-**ASUS ZenBook Flip S UX370UAR**, che finora funzionava solo su Windows.
+**ASUS ZenBook Flip S UX370UAR / Q325UAR** (serie UX370), che finora funzionava solo su Windows.
 
 > **Cerchi il supporto per Chip ID `0x2202xx` (108 × 88, es. ASUSPRO P5440FA)?** Usa il
 > repository originale: [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver).
@@ -155,7 +155,14 @@ sforzi è benvenuto.
   **Antigravity** (Google DeepMind). Lo dichiariamo apertamente perché chi usa o esamina il
   progetto sappia come è stato realizzato; come per qualsiasi driver, rivedilo prima di fidarti.
 
-## Sostieni il progetto
+## Ha funzionato sul tuo portatile?
+
+Se questo driver ti ha permesso di usare finalmente il lettore di impronte su Linux:
+
+- Lascia una **⭐ Stella (Star)** al repository così sarà più facile da trovare anche per altri utenti ASUS ZenBook / Goodix `GXFP3200`.
+- Lascia un saluto o segnala il tuo modello di portatile e distribuzione in [Issues](https://github.com/filippobrundia/goodix-milan-driver/issues) o [Discussions](https://github.com/filippobrundia/goodix-milan-driver/discussions): sapere che è stato utile fa sempre piacere!
+
+## Sostieni il progetto originale
 
 Se questo driver ti è utile, puoi sostenere il progetto con una donazione:
 
