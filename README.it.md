@@ -7,8 +7,9 @@ che aggiunge il supporto al sensore di impronte SPI **Goodix GXFP3200** con **ID
 (testato su `0x002208a4`, **176 × 54 pixel**, Goodix Milan Type 2) montato su
 **ASUS ZenBook Flip S UX370UAR / Q325UAR** (serie UX370), che finora funzionava solo su Windows.
 
-> **Cerchi il supporto per Chip ID `0x2202xx` (108 × 88, es. ASUSPRO P5440FA)?** Usa il
-> repository originale: [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver).
+> **Supporta automaticamente entrambe le varianti Milan:**
+> - **Chip ID `0x2202xx`** (108 × 88, es. ASUSPRO P5440FA / ExpertBook P5440)
+> - **Chip ID `0x2208xx`** (176 × 54, es. ASUS ZenBook Flip S UX370UAR / Q325UAR)
 
 È un driver per [libfprint](https://fprint.freedesktop.org/), caricato come modulo TOD dalla
 libfprint di Ubuntu / Linux Mint: tutto lo stack standard funziona senza modifiche (`fprintd`,

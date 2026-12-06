@@ -7,8 +7,9 @@ adding support for the **Goodix GXFP3200** SPI fingerprint sensor with **Chip ID
 (tested with `0x002208a4`, **176 × 54 pixels**, Goodix Milan Type 2) found in the
 **ASUS ZenBook Flip S UX370UAR / Q325UAR** (UX370 series), which previously only worked on Windows.
 
-> **Looking for Chip ID `0x2202xx` (108 × 88, e.g. ASUSPRO P5440FA)?** Use the upstream
-> repository: [enBeg-Code/goodix-milan-driver](https://github.com/enBeg-Code/goodix-milan-driver).
+> **Supports both Milan variants automatically:**
+> - **Chip ID `0x2202xx`** (108 × 88, e.g. ASUSPRO P5440FA / ExpertBook P5440)
+> - **Chip ID `0x2208xx`** (176 × 54, e.g. ASUS ZenBook Flip S UX370UAR / Q325UAR)
 
 It is a [libfprint](https://fprint.freedesktop.org/) driver, loaded as a TOD module by the
 libfprint shipped with Ubuntu / Linux Mint, so the standard stack works unchanged: `fprintd`,
